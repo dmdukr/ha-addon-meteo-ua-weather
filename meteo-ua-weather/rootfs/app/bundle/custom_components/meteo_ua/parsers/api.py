@@ -14,6 +14,7 @@ responses; only the ``async_*`` functions touch the network.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from datetime import date, datetime, timedelta, timezone, tzinfo
@@ -25,8 +26,10 @@ _LOGGER = logging.getLogger(__name__)
 
 BASE_URL = "https://meteo.ua"
 WX_URL = BASE_URL + "/api/wx/{city_id}"
+PAGE_URL = BASE_URL + "/ua/{city_id}"
 SUGGEST_URL = BASE_URL + "/api/suggest?q={phrase}&loc={loc}"
 USER_AGENT = "HomeAssistant/MeteoUA"
+WARM_RETRY_DELAYS = (0.5, 2, 5)
 
 HPA_TO_MMHG = 0.750062
 HOURLY_LIMIT_HOURS = 7 * 24
@@ -71,6 +74,13 @@ _CARDINALS_EN = ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
 
 class MeteoUaApiError(Exception):
     """meteo.ua answered, but not with the payload this integration understands."""
+
+
+class MeteoUaNotReady(MeteoUaApiError):
+    """The settlement exists on the site, but its forecast is not available yet.
+
+    A temporary state: the id is valid, so it must not be migrated to another settlement.
+    """
 
 
 def resolve_locale(lang: str | None) -> str:
@@ -288,8 +298,8 @@ def parse_city_ref(text: str) -> tuple[str, str] | None:
     return (m.group(1), m.group(2) or "") if m else None
 
 
-async def async_fetch_wx(session, city_id: str) -> dict[str, Any]:
-    """GET /api/wx/{city_id}. Raises on network errors and on unexpected payloads."""
+async def _async_get_wx(session, city_id: str) -> dict[str, Any] | None:
+    """One GET /api/wx/{city_id}; None means HTTP 404."""
     import aiohttp
 
     async with session.get(
@@ -297,14 +307,46 @@ async def async_fetch_wx(session, city_id: str) -> dict[str, Any]:
         headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
         timeout=aiohttp.ClientTimeout(total=20),
     ) as resp:
-        # Unknown or data-less ids (old pre-redesign ids, many villages) answer 404 with "{}":
-        # that is "no such forecast", not a network failure, so the caller can migrate the id.
         if resp.status == 404:
-            raise MeteoUaApiError(f"no forecast for city id {city_id}")
+            return None
         resp.raise_for_status()
         wx = await resp.json(content_type=None)
     _require(wx)
     return wx
+
+
+async def async_fetch_wx(session, city_id: str) -> dict[str, Any]:
+    """GET /api/wx/{city_id}. Raises on network errors and on unexpected payloads.
+
+    meteo.ua fills /api/wx for rarely visited settlements only after their page is
+    opened, and the data expires later: 404 here does not mean the id is gone. So on
+    404 open the page, then ask again. MeteoUaApiError means the page is absent too
+    (an old pre-redesign id, the caller can migrate it); MeteoUaNotReady means the
+    page exists and the forecast is still missing, so the id must be kept.
+    """
+    import aiohttp
+
+    wx = await _async_get_wx(session, city_id)
+    if wx is not None:
+        return wx
+
+    async with session.get(
+        PAGE_URL.format(city_id=city_id),
+        headers={"User-Agent": USER_AGENT},
+        timeout=aiohttp.ClientTimeout(total=20),
+    ) as resp:
+        if resp.status == 404:
+            raise MeteoUaApiError(f"no such settlement: city id {city_id}")
+        resp.raise_for_status()
+        await resp.read()
+
+    for delay in WARM_RETRY_DELAYS:
+        await asyncio.sleep(delay)
+        wx = await _async_get_wx(session, city_id)
+        if wx is not None:
+            _LOGGER.debug("meteo.ua forecast for city id %s filled after opening its page", city_id)
+            return wx
+    raise MeteoUaNotReady(f"forecast for city id {city_id} is not ready yet")
 
 
 async def async_suggest(session, phrase: str, loc: str = "ua") -> list[dict[str, str]]:

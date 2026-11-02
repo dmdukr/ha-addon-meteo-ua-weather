@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.6
+
+- Fix: a settlement going `unavailable` with HTTP 404 from `/api/wx`. meteo.ua fills that endpoint for rarely visited settlements only after their page is opened, and the data expires later. On 404 the integration now opens the page and asks again.
+- Fix: a temporary 404 can no longer migrate the entry to another settlement with the same name. Migration now runs only when the settlement's page is gone too.
+- Villages previously rejected with "no data" can now be added.
+
 ## 1.1.5
 
 - A settlement can be added by its meteo.ua page link (`https://meteo.ua/ua/8742/novoselki`)

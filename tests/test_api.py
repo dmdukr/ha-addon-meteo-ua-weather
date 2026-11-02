@@ -7,8 +7,11 @@ The module is loaded by path, so neither Home Assistant nor aiohttp is needed:
 """
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import json
+import sys
+import types
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -208,6 +211,73 @@ class CityRefTest(unittest.TestCase):
     def test_names_are_not_refs(self):
         for text in ("Новосілки", "Київ 2", "https://example.com/ua/8742", ""):
             self.assertIsNone(api.parse_city_ref(text), text)
+
+
+class _Resp:
+    def __init__(self, status, body=None):
+        self.status, self.body = status, body
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    def raise_for_status(self):
+        if self.status >= 400:
+            raise RuntimeError(self.status)
+
+    async def json(self, content_type=None):
+        return self.body
+
+    async def read(self):
+        return b""
+
+
+class _Session:
+    """meteo.ua model: /api/wx answers 404 until the page was opened."""
+
+    def __init__(self, page_status=200, fills=True, cold=True):
+        self.page_status, self.fills, self.cold, self.calls = page_status, fills, cold, []
+
+    def get(self, url, **kw):
+        self.calls.append(url)
+        if "/api/wx/" in url:
+            return _Resp(404, {}) if self.cold else _Resp(200, load("wx_34_kiev.json"))
+        if self.fills and self.page_status == 200:
+            self.cold = False
+        return _Resp(self.page_status)
+
+
+class ColdForecast(unittest.TestCase):
+    """404 with an existing page is a cold cache: 19.10, 25.10, 31.10.2026 on id 8742."""
+
+    def setUp(self):
+        sys.modules.setdefault("aiohttp", types.SimpleNamespace(ClientTimeout=lambda total: None))
+        self._delays, api.WARM_RETRY_DELAYS = api.WARM_RETRY_DELAYS, (0, 0)
+
+    def tearDown(self):
+        api.WARM_RETRY_DELAYS = self._delays
+
+    def test_warm_id_does_not_open_page(self):
+        s = _Session(cold=False)
+        asyncio.run(api.async_fetch_wx(s, "34"))
+        self.assertEqual(len(s.calls), 1)
+
+    def test_opening_page_fills_forecast(self):
+        s = _Session()
+        wx = asyncio.run(api.async_fetch_wx(s, "8742"))
+        self.assertIn("current", wx)
+        self.assertEqual([c.split("meteo.ua")[1] for c in s.calls], ["/api/wx/8742", "/ua/8742", "/api/wx/8742"])
+
+    def test_missing_page_allows_migration(self):
+        with self.assertRaises(api.MeteoUaApiError) as ctx:
+            asyncio.run(api.async_fetch_wx(_Session(page_status=404), "33345"))
+        self.assertNotIsInstance(ctx.exception, api.MeteoUaNotReady)
+
+    def test_page_without_forecast_keeps_id(self):
+        with self.assertRaises(api.MeteoUaNotReady):
+            asyncio.run(api.async_fetch_wx(_Session(fills=False), "8742"))
 
 
 if __name__ == "__main__":

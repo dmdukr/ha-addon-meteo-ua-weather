@@ -13,6 +13,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from .const import CONF_CITY_ID, CONF_CITY_NAME, CONF_CITY_SLUG, DOMAIN, UPDATE_INTERVAL_CURRENT
 from .parsers.api import (
     MeteoUaApiError,
+    MeteoUaNotReady,
     async_fetch_wx,
     async_suggest,
     build_current,
@@ -73,6 +74,8 @@ class MeteoUaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         try:
             try:
                 wx = await async_fetch_wx(session, self.city_id)
+            except MeteoUaNotReady:
+                raise
             except MeteoUaApiError:
                 if not await self._async_migrate_city_id(session):
                     raise
