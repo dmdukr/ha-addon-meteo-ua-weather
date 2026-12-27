@@ -7,7 +7,7 @@ description: >-
   Weather from meteo.ua for Home Assistant.
   On first start automatically installs Meteo UA Weather integration and
   forecast card.
-version: "1.1.6"
+version: "1.1.7"
 slug: "meteo_ua_weather"
 url: "https://github.com/dmdukr/ha-addon-meteo-ua-weather"
 arch:

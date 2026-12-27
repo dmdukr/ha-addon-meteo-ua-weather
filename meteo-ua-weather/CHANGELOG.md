@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.7
+
+- Fix: one failed update no longer makes the weather `unavailable` for 30 minutes. The last forecast is kept for up to 3 hours, and failed updates are retried every 5 minutes.
+
 ## 1.1.6
 
 - Fix: a settlement going `unavailable` with HTTP 404 from `/api/wx`. meteo.ua fills that endpoint for rarely visited settlements only after their page is opened, and the data expires later. On 404 the integration now opens the page and asks again.

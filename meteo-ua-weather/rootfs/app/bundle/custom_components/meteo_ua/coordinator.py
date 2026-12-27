@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from datetime import timedelta
 from typing import Any
 
@@ -10,7 +11,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .const import CONF_CITY_ID, CONF_CITY_NAME, CONF_CITY_SLUG, DOMAIN, UPDATE_INTERVAL_CURRENT
+from .const import CONF_CITY_ID, CONF_CITY_NAME, CONF_CITY_SLUG, DOMAIN, UPDATE_INTERVAL_CURRENT, UPDATE_INTERVAL_RETRY, STALE_MAX_AGE
 from .parsers.api import (
     MeteoUaApiError,
     MeteoUaNotReady,
@@ -31,6 +32,7 @@ class MeteoUaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         self.entry = entry
         self.city_slug: str = entry.data[CONF_CITY_SLUG]
+        self._last_ok: float | None = None
         super().__init__(
             hass, _LOGGER,
             name=f"{DOMAIN}_{self.city_slug}",
@@ -70,6 +72,22 @@ class MeteoUaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return True
 
     async def _async_update_data(self) -> dict[str, Any]:
+        """Fetch; on failure retry sooner and keep the last forecast for STALE_MAX_AGE."""
+        try:
+            data = await self._async_fetch_data()
+        except UpdateFailed as exc:
+            self.update_interval = timedelta(seconds=UPDATE_INTERVAL_RETRY)
+            if self.data and self._last_ok is not None:
+                age = time.monotonic() - self._last_ok
+                if age < STALE_MAX_AGE:
+                    _LOGGER.info("%s; keeping the forecast from %d min ago", exc, age // 60)
+                    return self.data
+            raise
+        self._last_ok = time.monotonic()
+        self.update_interval = timedelta(seconds=UPDATE_INTERVAL_CURRENT)
+        return data
+
+    async def _async_fetch_data(self) -> dict[str, Any]:
         session = async_get_clientsession(self.hass)
         try:
             try:
